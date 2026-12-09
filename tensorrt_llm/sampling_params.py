@@ -512,7 +512,47 @@ class SamplingParams:
         """Record which sampler fields a serving request explicitly supplied."""
         self._request_provided_fields = frozenset(field_names) & _RECORDED_REQUEST_FIELDS
 
-    def _apply_generation_config_defaults(self, generation_config: Mapping[str, Any]) -> None:
+    def sampling_provenance(self, generation_config: Mapping[str, Any]) -> dict:
+        """Preview Python-level sampling defaults without modifying this instance.
+
+        Values not yet resolved by the backend remain unset. The preview does not
+        claim to describe scheduler- or device-specific execution.
+        """
+        from copy import copy
+
+        resolved = copy(self)
+        origins = {
+            name: (
+                "request"
+                if (
+                    getattr(self, name) is not None
+                    if self._request_provided_fields is None
+                    else name in self._request_provided_fields
+                )
+                else "unset_or_default"
+            )
+            for name in _GENERATION_CONFIG_SAMPLING_FIELDS
+        }
+        resolved._apply_generation_config_defaults(generation_config, origins=origins)
+        return {
+            "schema_version": 1,
+            "mode": (
+                "beam" if resolved.use_beam_search
+                else "greedy" if resolved._greedy_decoding
+                else "sampling"
+            ),
+            "fields": {
+                name: {"value": getattr(resolved, name), "origin": origins[name]}
+                for name in sorted(origins)
+            },
+        }
+
+    def _apply_generation_config_defaults(
+        self,
+        generation_config: Mapping[str, Any],
+        *,
+        origins: Optional[dict[str, str]] = None,
+    ) -> None:
         """Apply compatible model defaults without overriding request values."""
         for field_name in _GENERATION_CONFIG_SAMPLING_FIELDS:
             if field_name not in generation_config:
@@ -542,6 +582,8 @@ class SamplingParams:
                 )
                 continue
             setattr(self, field_name, value)
+            if origins is not None:
+                origins[field_name] = "checkpoint"
 
         self._validate()
 
